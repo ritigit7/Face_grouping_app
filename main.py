@@ -1,22 +1,20 @@
 # main.py
 import logging
-from fastapi import FastAPI, File, UploadFile, HTTPException, Request
+from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
-from typing import List
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 import face_recognition
 import numpy as np
 from PIL import Image
 import io
-import json
 import base64
 from pathlib import Path
 import pickle
 from sklearn.cluster import DBSCAN
 import os
 import time
+import json
 
 # Configure logging
 logging.basicConfig(
@@ -41,9 +39,7 @@ app.add_middleware(
 )
 
 # Data storage
-UPLOAD_DIR = Path("uploads")
 DATA_FILE = Path("face_data.pkl")
-UPLOAD_DIR.mkdir(exist_ok=True)
 
 # In-memory storage
 face_database = {
@@ -139,74 +135,15 @@ def group_faces(encodings_list, tolerance=0.6):
 @app.get("/")
 async def root():
     logger.debug("Root endpoint accessed")
-    return {"message": "Face Recognition API", "endpoints": ["/upload", "/groups", "/search", "/stats"]}
+    return {"message": "Face Recognition API", "endpoints": ["/upload-folder-stream", "/groups", "/search"]}
 
-@app.post("/upload")
-async def upload_photos(files: List[UploadFile] = File(...)):
-    """Upload multiple photos and process faces"""
-    logger.info(f"Upload request received: {len(files)} file(s)")
-    start_time = time.time()
-    processed_count = 0
-    faces_found = 0
-
-    for file in files:
-        try:
-            logger.debug(f"Processing uploaded file: {file.filename}")
-            content = await file.read()
-            encodings, locations, img_array = process_image(content)
-
-            if len(encodings) == 0:
-                logger.warning(f"No faces found in {file.filename}, skipping")
-                continue
-
-            # Save image
-            file_path = UPLOAD_DIR / f"{len(face_database['photos'])}_{file.filename}"
-            with open(file_path, 'wb') as f:
-                f.write(content)
-            logger.debug(f"Saved image to {file_path}")
-
-            # Store each face separately
-            for encoding, location in zip(encodings, locations):
-                face_data = {
-                    "id": len(face_database["photos"]),
-                    "filename": file.filename,
-                    "encoding": encoding.tolist(),
-                    "image_path": str(file_path),
-                    "location": location
-                }
-                face_database["photos"].append(face_data)
-                faces_found += 1
-
-            processed_count += 1
-
-        except Exception as e:
-            logger.error(f"Error processing {file.filename}: {str(e)}")
-            continue
-
-    # Regroup all faces
-    if faces_found > 0:
-        encodings_array = np.array([photo["encoding"] for photo in face_database["photos"]])
-        groups = group_faces(encodings_array)
-        face_database["groups"] = groups
-        save_database()
-
-    elapsed = time.time() - start_time
-    logger.info(f"Upload complete: {processed_count} images processed, {faces_found} faces found in {elapsed:.2f}s")
-
-    return {
-        "processed": processed_count,
-        "faces_found": faces_found,
-        "total_faces": len(face_database["photos"]),
-        "groups": len(face_database["groups"])
-    }
-
-@app.post("/upload-folder")
-async def upload_folder(folder_data: FolderPath):
-    """Process all images in a folder path"""
-    logger.info(f"Folder upload request: {folder_data.path}")
-    start_time = time.time()
+@app.post("/upload-folder-stream")
+async def upload_folder_stream(folder_data: FolderPath):
+    """Process all images in a folder path with streaming updates"""
+    logger.info(f"Folder upload stream request: {folder_data.path}")
+    
+    # Pre-validation
     folder_path = Path(folder_data.path)
-
     if not folder_path.exists():
         logger.error(f"Folder path does not exist: {folder_data.path}")
         raise HTTPException(status_code=400, detail=f"Folder path does not exist: {folder_data.path}")
@@ -215,70 +152,93 @@ async def upload_folder(folder_data: FolderPath):
         logger.error(f"Path is not a directory: {folder_data.path}")
         raise HTTPException(status_code=400, detail=f"Path is not a directory: {folder_data.path}")
 
-    processed_count = 0
-    faces_found = 0
-    skipped_files = []
+    async def event_generator():
+        start_time = time.time()
+        processed_count = 0
+        faces_found = 0
+        skipped_files = [] 
+        
+        # Supported image extensions
+        image_extensions = {'.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp'}
+        
+        # Get all image files in the folder
+        image_files = [f for f in folder_path.iterdir() 
+                      if f.is_file() and f.suffix.lower() in image_extensions]
+        
+        total_images = len(image_files)
+        logger.info(f"Found {total_images} image files in folder")
+        
+        if total_images == 0:
+            yield f"data: {json.dumps({'error': 'No image files found'})}\n\n"
+            return
 
-    # Supported image extensions
-    image_extensions = {'.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp'}
+        for idx, image_file in enumerate(image_files):
+            try:
+                # Notify progress
+                progress_data = {
+                    "status": "progress",
+                    "current": idx + 1,
+                    "total": total_images,
+                    "current_file": image_file.name,
+                    "faces_found": faces_found
+                }
+                yield f"data: {json.dumps(progress_data)}\n\n"
+                
+                # Process image
+                # Note: process_image_from_path is synchronous/CPU bound. 
+                # In a real async app we might want to run this in a threadpool, 
+                # but here we keep it simple as per existing code structure.
+                encodings, locations, img_array = process_image_from_path(image_file)
+                
+                if len(encodings) == 0:
+                    skipped_files.append(image_file.name)
+                    continue
 
-    # Get all image files in the folder
-    image_files = [f for f in folder_path.iterdir()
-                   if f.is_file() and f.suffix.lower() in image_extensions]
-
-    logger.info(f"Found {len(image_files)} image files in folder")
-
-    if len(image_files) == 0:
-        logger.warning(f"No image files found in folder: {folder_data.path}")
-        raise HTTPException(status_code=400, detail=f"No image files found in folder: {folder_data.path}")
-
-    for image_file in image_files:
-        try:
-            encodings, locations, img_array = process_image_from_path(image_file)
-
-            if len(encodings) == 0:
-                logger.warning(f"No faces found in {image_file.name}, skipping")
+                # Store faces
+                for encoding, location in zip(encodings, locations):
+                    face_data = {
+                        "id": len(face_database["photos"]),
+                        "filename": image_file.name,
+                        "encoding": encoding.tolist(),
+                        "image_path": str(image_file.absolute()),
+                        "location": location
+                    }
+                    face_database["photos"].append(face_data)
+                    faces_found += 1
+                
+                processed_count += 1
+                
+            except Exception as e:
+                logger.error(f"Error processing {image_file.name}: {str(e)}")
                 skipped_files.append(image_file.name)
                 continue
 
-            # Store each face separately (use original path, no copying)
-            for encoding, location in zip(encodings, locations):
-                face_data = {
-                    "id": len(face_database["photos"]),
-                    "filename": image_file.name,
-                    "encoding": encoding.tolist(),
-                    "image_path": str(image_file.absolute()),
-                    "location": location
-                }
-                face_database["photos"].append(face_data)
-                faces_found += 1
+        # Regroup all faces
+        if faces_found > 0:
+            yield f"data: {json.dumps({'status': 'progress', 'current': total_images, 'total': total_images, 'current_file': 'Clustering faces...', 'faces_found': faces_found})}\n\n"
+            
+            encodings_array = np.array([photo["encoding"] for photo in face_database["photos"]])
+            groups = group_faces(encodings_array)
+            face_database["groups"] = groups
+            save_database()
+            
+        elapsed = time.time() - start_time
+        
+        # Final completion message
+        complete_data = {
+            "status": "complete",
+            "processed": processed_count,
+            "faces_found": faces_found,
+            "skipped": len(skipped_files),
+            "skipped_files": skipped_files,
+            "total_images": total_images,
+            "total_faces": len(face_database["photos"]),
+            "groups": len(face_database["groups"]),
+            "elapsed": elapsed
+        }
+        yield f"data: {json.dumps(complete_data)}\n\n"
 
-            processed_count += 1
-
-        except Exception as e:
-            logger.error(f"Error processing {image_file.name}: {str(e)}")
-            skipped_files.append(image_file.name)
-            continue
-
-    # Regroup all faces
-    if faces_found > 0:
-        encodings_array = np.array([photo["encoding"] for photo in face_database["photos"]])
-        groups = group_faces(encodings_array)
-        face_database["groups"] = groups
-        save_database()
-
-    elapsed = time.time() - start_time
-    logger.info(f"Folder upload complete: {processed_count}/{len(image_files)} images processed, {faces_found} faces found, {len(skipped_files)} skipped in {elapsed:.2f}s")
-
-    return {
-        "processed": processed_count,
-        "faces_found": faces_found,
-        "skipped": len(skipped_files),
-        "skipped_files": skipped_files,
-        "total_images": len(image_files),
-        "total_faces": len(face_database["photos"]),
-        "groups": len(face_database["groups"])
-    }
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 @app.get("/groups")
 async def get_groups():
@@ -391,18 +351,6 @@ async def search_face(file: UploadFile = File(...)):
         "total_matches": len(matches)
     }
 
-@app.get("/stats")
-async def get_stats():
-    """Get statistics"""
-    logger.debug("Stats endpoint accessed")
-    stats = {
-        "total_photos": len(face_database["photos"]),
-        "total_groups": len(face_database["groups"]),
-        "largest_group": max([len(g) for g in face_database["groups"]], default=0)
-    }
-    logger.info(f"Stats: {stats['total_photos']} photos, {stats['total_groups']} groups")
-    return stats
-
 @app.delete("/reset")
 async def reset_database():
     """Clear all data"""
@@ -412,13 +360,8 @@ async def reset_database():
     face_database = {"photos": [], "groups": []}
     save_database()
 
-    # Clear uploads
-    files_deleted = 0
-    for file in UPLOAD_DIR.glob("*"):
-        file.unlink()
-        files_deleted += 1
 
-    logger.info(f"Database reset complete: {old_count} photos and {files_deleted} files deleted")
+    logger.info(f"Database reset complete: {old_count} photos files deleted")
 
     return {"message": "Database reset successfully"}
 
