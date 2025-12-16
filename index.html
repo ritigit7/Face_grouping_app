@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Face Photo Organizer</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+
+        header {
+            text-align: center;
+            color: white;
+            margin-bottom: 30px;
+        }
+
+        h1 {
+            font-size: 2.5em;
+            margin-bottom: 10px;
+            text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3);
+        }
+
+        .subtitle {
+            font-size: 1.1em;
+            opacity: 0.9;
+        }
+
+        .controls {
+            background: white;
+            padding: 25px;
+            border-radius: 15px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+            margin-bottom: 30px;
+        }
+
+        .folder-input-group {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 15px;
+            align-items: center;
+        }
+
+        .folder-input {
+            flex: 1;
+            padding: 12px;
+            border: 2px solid #e2e8f0;
+            border-radius: 8px;
+            font-size: 16px;
+            transition: border-color 0.3s ease;
+        }
+
+        .folder-input:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .folder-label {
+            font-weight: 600;
+            color: #2d3748;
+            min-width: 120px;
+        }
+
+        .button-group {
+            display: flex;
+            gap: 15px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+
+        button,
+        .file-label {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .btn-primary {
+            background: #667eea;
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background: #5568d3;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn-secondary {
+            background: #48bb78;
+            color: white;
+        }
+
+        .btn-secondary:hover {
+            background: #38a169;
+            transform: translateY(-2px);
+        }
+
+        .btn-danger {
+            background: #f56565;
+            color: white;
+        }
+
+        .btn-danger:hover {
+            background: #e53e3e;
+        }
+
+        button:disabled {
+            background: #cbd5e0;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        input[type="file"] {
+            display: none;
+        }
+
+        .stats {
+            display: flex;
+            gap: 20px;
+            flex-wrap: wrap;
+            margin-top: 15px;
+        }
+
+        .stat-card {
+            background: #f7fafc;
+            padding: 15px 20px;
+            border-radius: 8px;
+            flex: 1;
+            min-width: 150px;
+        }
+
+        .stat-value {
+            font-size: 2em;
+            font-weight: bold;
+            color: #667eea;
+        }
+
+        .stat-label {
+            color: #718096;
+            font-size: 0.9em;
+            margin-top: 5px;
+        }
+
+        .loading {
+            display: none;
+            align-items: center;
+            gap: 10px;
+            padding: 15px;
+            background: #ebf4ff;
+            border-radius: 8px;
+            margin-top: 15px;
+            color: #2c5282;
+        }
+
+        .loading.active {
+            display: flex;
+        }
+
+        .spinner {
+            width: 20px;
+            height: 20px;
+            border: 3px solid #bee3f8;
+            border-top-color: #3182ce;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        .content {
+            background: white;
+            padding: 30px;
+            border-radius: 15px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+            min-height: 400px;
+        }
+
+        .groups-container {
+            display: grid;
+            gap: 30px;
+        }
+
+        .group {
+            border: 2px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 20px;
+            background: #f7fafc;
+        }
+
+        .group-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid #e2e8f0;
+        }
+
+        .group-title {
+            font-size: 1.3em;
+            font-weight: 600;
+            color: #2d3748;
+        }
+
+        .group-count {
+            background: #667eea;
+            color: white;
+            padding: 5px 15px;
+            border-radius: 20px;
+            font-size: 0.9em;
+        }
+
+        .photos-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            gap: 15px;
+        }
+
+        .photo-card {
+            position: relative;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+            transition: transform 0.3s ease;
+            cursor: pointer;
+        }
+
+        .photo-card:hover {
+            transform: scale(1.05);
+            box-shadow: 0 8px 15px rgba(0, 0, 0, 0.2);
+        }
+
+        .photo-card img {
+            width: 100%;
+            height: 150px;
+            object-fit: cover;
+            display: block;
+        }
+
+        .photo-info {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: linear-gradient(to top, rgba(0, 0, 0, 0.8), transparent);
+            color: white;
+            padding: 10px;
+            font-size: 0.8em;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+        }
+
+        .photo-card:hover .photo-info {
+            opacity: 1;
+        }
+
+        .empty-state {
+            text-align: center;
+            padding: 60px 20px;
+            color: #718096;
+        }
+
+        .empty-state svg {
+            width: 100px;
+            height: 100px;
+            margin-bottom: 20px;
+            opacity: 0.5;
+        }
+
+        .search-result {
+            background: #ebf4ff;
+            border: 2px solid #3182ce;
+            padding: 20px;
+            border-radius: 12px;
+            margin-bottom: 30px;
+        }
+
+        .search-header {
+            display: flex;
+            gap: 20px;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+
+        .search-image {
+            width: 120px;
+            height: 120px;
+            border-radius: 8px;
+            object-fit: cover;
+            border: 3px solid #3182ce;
+        }
+
+        .similarity-badge {
+            background: #48bb78;
+            color: white;
+            padding: 8px 15px;
+            border-radius: 20px;
+            font-weight: 600;
+            display: inline-block;
+            margin-bottom: 10px;
+        }
+
+        @media (max-width: 768px) {
+            h1 {
+                font-size: 1.8em;
+            }
+
+            .button-group {
+                flex-direction: column;
+            }
+
+            button,
+            .file-label {
+                width: 100%;
+                justify-content: center;
+            }
+
+            .photos-grid {
+                grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <header>
+            <h1>🎭 Face Photo Organizer</h1>
+            <p class="subtitle">Upload photos and automatically group similar faces</p>
+        </header>
+
+        <div class="controls">
+            <div class="folder-input-group">
+                <span class="folder-label">📁 Folder Path:</span>
+                <input type="text" id="folderPath" class="folder-input" placeholder="/path/to/your/photos/folder">
+                <button class="btn-primary" onclick="uploadFromFolder()">
+                    📤 Process Folder
+                </button>
+            </div>
+
+            <div style="text-align: center; margin: 10px 0; color: #718096; font-size: 0.9em;">- OR -</div>
+
+            <div class="button-group">
+                <label for="searchFile" class="file-label btn-secondary">
+                    🔍 Search by Face
+                </label>
+                <input type="file" id="searchFile" accept="image/*">
+
+                <button class="btn-secondary" onclick="loadGroups()" id="viewGroupsBtn" style="display:none;">
+                    👥 View All Groups
+                </button>
+
+                <button class="btn-danger" onclick="resetDatabase()">
+                    🗑️ Clear All
+                </button>
+            </div>
+
+            <div class="stats">
+                <div class="stat-card">
+                    <div class="stat-value" id="totalPhotos">0</div>
+                    <div class="stat-label">Total Faces</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" id="totalGroups">0</div>
+                    <div class="stat-label">Groups</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" id="largestGroup">0</div>
+                    <div class="stat-label">Largest Group</div>
+                </div>
+            </div>
+
+            <div class="loading" id="loading">
+                <div class="spinner"></div>
+                <span id="loadingText">Processing...</span>
+            </div>
+        </div>
+
+        <div class="content" id="content">
+            <div class="empty-state">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                        d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z">
+                    </path>
+                </svg>
+                <h2>No photos uploaded yet</h2>
+                <p>Upload photos to start organizing faces automatically</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_URL = 'http://localhost:8000';
+        let isSearchMode = false;
+
+        // Upload from folder path
+        async function uploadFromFolder() {
+            const folderPath = document.getElementById('folderPath').value.trim();
+
+            if (!folderPath) {
+                alert('Please enter a folder path');
+                return;
+            }
+
+            showLoading('Processing images from folder...');
+
+            try {
+                const response = await fetch(`${API_URL}/upload-folder`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ path: folderPath })
+                });
+
+                const data = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(data.detail || 'Error processing folder');
+                }
+
+                hideLoading();
+
+                let message = `✅ Success!\n`;
+                message += `Total images in folder: ${data.total_images}\n`;
+                message += `Processed: ${data.processed} photos\n`;
+                message += `Faces found: ${data.faces_found}\n`;
+                message += `Groups created: ${data.groups}`;
+
+                if (data.skipped > 0) {
+                    message += `\n\n⚠️ Skipped ${data.skipped} files (no faces detected)`;
+                }
+
+                alert(message);
+
+                loadStats();
+                loadGroups();
+            } catch (error) {
+                hideLoading();
+                alert('❌ Error processing folder: ' + error.message);
+            }
+        }
+
+
+        // Search by face
+        document.getElementById('searchFile').addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const formData = new FormData();
+            formData.append('file', file);
+
+            showLoading('Searching for similar faces...');
+
+            try {
+                const response = await fetch(`${API_URL}/search`, {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const data = await response.json();
+                hideLoading();
+
+                displaySearchResults(data);
+                isSearchMode = true;
+                document.getElementById('viewGroupsBtn').style.display = 'inline-flex';
+            } catch (error) {
+                hideLoading();
+                alert('❌ Error searching: ' + error.message);
+            }
+
+            e.target.value = '';
+        });
+
+        // Load statistics
+        async function loadStats() {
+            try {
+                const response = await fetch(`${API_URL}/stats`);
+                const data = await response.json();
+
+                document.getElementById('totalPhotos').textContent = data.total_photos;
+                document.getElementById('totalGroups').textContent = data.total_groups;
+                document.getElementById('largestGroup').textContent = data.largest_group;
+            } catch (error) {
+                console.error('Error loading stats:', error);
+            }
+        }
+
+        // Load groups
+        async function loadGroups() {
+            showLoading('Loading groups...');
+            isSearchMode = false;
+            document.getElementById('viewGroupsBtn').style.display = 'none';
+
+            try {
+                const response = await fetch(`${API_URL}/groups`);
+                const data = await response.json();
+
+                hideLoading();
+                displayGroups(data.groups);
+            } catch (error) {
+                hideLoading();
+                alert('❌ Error loading groups: ' + error.message);
+            }
+        }
+
+        // Display groups
+        function displayGroups(groups) {
+            const content = document.getElementById('content');
+
+            if (groups.length === 0) {
+                content.innerHTML = `
+                    <div class="empty-state">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                        </svg>
+                        <h2>No groups yet</h2>
+                        <p>Upload photos to create face groups</p>
+                    </div>
+                `;
+                return;
+            }
+
+            let html = '<div class="groups-container">';
+
+            groups.forEach((group, idx) => {
+                html += `
+                    <div class="group">
+                        <div class="group-header">
+                            <div class="group-title">👥 Group ${idx + 1}</div>
+                            <div class="group-count">${group.count} photos</div>
+                        </div>
+                        <div class="photos-grid">
+                `;
+
+                group.photos.forEach(photo => {
+                    html += `
+                        <div class="photo-card">
+                            <img src="${photo.image}" alt="${photo.filename}">
+                            <div class="photo-info">${photo.filename}</div>
+                        </div>
+                    `;
+                });
+
+                html += `
+                        </div>
+                    </div>
+                `;
+            });
+
+            html += '</div>';
+            content.innerHTML = html;
+        }
+
+        // Display search results
+        function displaySearchResults(data) {
+            const content = document.getElementById('content');
+
+            if (data.matches.length === 0) {
+                content.innerHTML = `
+                    <div class="search-result">
+                        <div class="search-header">
+                            <img src="${data.search_image}" class="search-image" alt="Search">
+                            <div>
+                                <h2>No matches found</h2>
+                                <p>No similar faces found in your collection</p>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+
+            let html = `
+                <div class="search-result">
+                    <div class="search-header">
+                        <img src="${data.search_image}" class="search-image" alt="Search">
+                        <div>
+                            <h2>🎯 Search Results</h2>
+                            <p>Found ${data.total_matches} matching group(s)</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="groups-container">
+            `;
+
+            data.matches.forEach((match, idx) => {
+                const similarity = (match.similarity * 100).toFixed(1);
+                html += `
+                    <div class="group">
+                        <div class="group-header">
+                            <div>
+                                <div class="similarity-badge">✨ ${similarity}% Match</div>
+                                <div class="group-title">Group ${match.group_id + 1}</div>
+                            </div>
+                            <div class="group-count">${match.photos.length} photos</div>
+                        </div>
+                        <div class="photos-grid">
+                `;
+
+                match.photos.forEach(photo => {
+                    html += `
+                        <div class="photo-card">
+                            <img src="${photo.image}" alt="${photo.filename}">
+                            <div class="photo-info">${photo.filename}</div>
+                        </div>
+                    `;
+                });
+
+                html += `
+                        </div>
+                    </div>
+                `;
+            });
+
+            html += '</div>';
+            content.innerHTML = html;
+        }
+
+        // Reset database
+        async function resetDatabase() {
+            if (!confirm('Are you sure you want to delete all photos and groups?')) {
+                return;
+            }
+
+            showLoading('Clearing database...');
+
+            try {
+                await fetch(`${API_URL}/reset`, { method: 'DELETE' });
+                hideLoading();
+                loadStats();
+
+                document.getElementById('content').innerHTML = `
+                    <div class="empty-state">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                        </svg>
+                        <h2>Database cleared</h2>
+                        <p>Upload photos to start fresh</p>
+                    </div>
+                `;
+            } catch (error) {
+                hideLoading();
+                alert('❌ Error resetting database: ' + error.message);
+            }
+        }
+
+        // Loading helpers
+        function showLoading(text) {
+            document.getElementById('loadingText').textContent = text;
+            document.getElementById('loading').classList.add('active');
+        }
+
+        function hideLoading() {
+            document.getElementById('loading').classList.remove('active');
+        }
+
+        // Load initial stats
+        loadStats();
+    </script>
+</body>
+
+</html>

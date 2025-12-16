@@ -1,0 +1,5 @@
+train_faces/
+test_faces/
+uploads/
+face_data.pkl
+*.log
