@@ -304,44 +304,96 @@ async def upload_folder_stream(folder_data: FolderPath):
 
 @app.get("/groups")
 async def get_groups():
-    """Get all face groups"""
-    logger.info("Fetching all face groups")
+    """Get all face groups from Generated_Groups folder"""
+    logger.info("Fetching all face groups from Generated_Groups folder")
     start_time = time.time()
     groups_data = []
+    
+    MAX_PHOTOS_PER_GROUP = 10  # Limit photos displayed per group
 
-    others_index = face_database.get("others_index")
-    for group_idx, group in enumerate(face_database["groups"]):
+    # Check if Generated_Groups folder exists
+    if not GROUPS_DIR.exists():
+        logger.warning("Generated_Groups folder does not exist")
+        return {"groups": [], "total_groups": 0}
+
+    # Scan Generated_Groups folder for group directories
+    def get_sort_key(folder):
+        """Sort folders numerically: group_1, group_2, ..., group_10, others"""
+        name = folder.name
+        if name == "others":
+            return (1, 0)  # Others at the end
+        try:
+            # Extract number from "group_X" pattern
+            num = int(name.replace("group_", ""))
+            return (0, num)  # Groups sorted by number
+        except ValueError:
+            return (0, 9999)  # Unknown folders before "others"
+    
+    group_folders = sorted(
+        [f for f in GROUPS_DIR.iterdir() if f.is_dir()],
+        key=get_sort_key
+    )
+
+    for group_idx, group_folder in enumerate(group_folders):
+        folder_name = group_folder.name
+        
+        # Determine label
+        if folder_name == "others":
+            label = "Others"
+        else:
+            # Extract group number from folder name (e.g., "group_1" -> 1)
+            try:
+                group_num = int(folder_name.replace("group_", ""))
+                label = f"Group {group_num}"
+            except ValueError:
+                label = folder_name
+
+        # Get all image files in the group folder
+        image_extensions = {'.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp'}
+        all_images = [
+            f for f in group_folder.iterdir()
+            if f.is_file() and f.suffix.lower() in image_extensions
+        ]
+        
+        total_count = len(all_images)
+        
+        if total_count == 0:
+            continue
+
+        # Limit to MAX_PHOTOS_PER_GROUP for display
+        display_images = all_images[:MAX_PHOTOS_PER_GROUP]
+        
         group_photos = []
-        for photo_id in group:
-            if photo_id < len(face_database["photos"]):
-                photo = face_database["photos"][photo_id]
+        for img_path in display_images:
+            try:
+                with open(img_path, 'rb') as f:
+                    img_data = base64.b64encode(f.read()).decode()
 
-                # Read and encode image
+                # Extract photo id from filename (format: "{id}_{original_name}")
                 try:
-                    with open(photo["image_path"], 'rb') as f:
-                        img_data = base64.b64encode(f.read()).decode()
+                    photo_id = int(img_path.name.split("_", 1)[0])
+                except (ValueError, IndexError):
+                    photo_id = 0
 
-                    group_photos.append({
-                        "id": photo["id"],
-                        "filename": photo["filename"],
-                        "image": f"data:image/jpeg;base64,{img_data}",
-                        "location": photo["location"]
-                    })
-                except Exception as e:
-                    logger.warning(f"Failed to read image {photo['image_path']}: {str(e)}")
-                    continue
+                group_photos.append({
+                    "id": photo_id,
+                    "filename": img_path.name,
+                    "image": f"data:image/jpeg;base64,{img_data}"
+                })
+            except Exception as e:
+                logger.warning(f"Failed to read image {img_path}: {str(e)}")
+                continue
 
         if group_photos:
-            label = "Others" if others_index is not None and group_idx == others_index else f"Group {group_idx + 1}"
             groups_data.append({
                 "group_id": group_idx,
                 "label": label,
-                "count": len(group_photos),
+                "count": len(group_photos),  # Number of photos being displayed
+                "total_count": total_count,  # Total photos in the group
                 "photos": group_photos
             })
 
-    # Sort by group size
-    groups_data.sort(key=lambda x: x["count"], reverse=True)
+    # Groups are already sorted by folder number (group_1, group_2, ...) from get_sort_key
 
     elapsed = time.time() - start_time
     logger.info(f"Groups fetched: {len(groups_data)} groups in {elapsed:.2f}s")
