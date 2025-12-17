@@ -42,23 +42,37 @@
         <!-- Upload Progress -->
         <div id="uploadProgress" class="bg-white rounded-lg shadow-lg p-6 mb-6 hidden">
             <h3 class="text-lg font-semibold mb-3">Processing Images...</h3>
-            <div class="mb-2">
-                <div class="flex justify-between text-sm text-gray-600 mb-1">
-                    <span id="progressText">Progress: 0 / 0</span>
-                    <span id="facesFound">Faces found: 0</span>
-                </div>
-                <div class="w-full bg-gray-200 rounded-full h-2">
-                    <div id="progressBar" class="bg-blue-600 h-2 rounded-full transition-all duration-300"
-                        style="width: 0%"></div>
-                </div>
+            <div id="progressSpinner" class="flex items-center text-sm text-gray-500 mb-3 hidden">
+                <svg class="animate-spin h-4 w-4 text-blue-600 mr-2" xmlns="http://www.w3.org/2000/svg" fill="none"
+                    viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor"
+                        d="M4 12a8 8 0 018-8v4l3-3-3-3v4a8 8 0 000 16v-4l-3 3 3 3v-4a8 8 0 01-8-8z"></path>
+                </svg>
+                <span id="progressStatusText">Waiting for server...</span>
             </div>
-            <p class="text-sm text-gray-500 mt-2" id="currentFile">Current: </p>
+            <!-- Hidden metrics kept for potential future use; not shown to avoid confusion -->
+            <div id="progressMetrics" class="hidden">
+                <div class="mb-2">
+                    <div class="flex justify-between text-sm text-gray-600 mb-1">
+                        <span id="progressText">Progress: 0 / 0</span>
+                        <span id="facesFound">Faces found: 0</span>
+                    </div>
+                    <div class="w-full bg-gray-200 rounded-full h-2">
+                        <div id="progressBar" class="bg-blue-600 h-2 rounded-full transition-all duration-300"
+                            style="width: 0%"></div>
+                    </div>
+                </div>
+                <p class="text-sm text-gray-500 mt-2" id="currentFile">Current: </p>
+            </div>
         </div>
 
         <!-- Tabs -->
         <div class="bg-white rounded-lg shadow-lg mb-6">
             <div class="flex border-b">
-                <button type="button" onclick="event.preventDefault(); event.stopPropagation(); switchTab('upload'); return false;" id="uploadTab"
+                <button type="button"
+                    onclick="event.preventDefault(); event.stopPropagation(); switchTab('upload'); return false;"
+                    id="uploadTab"
                     class="flex items-center px-6 py-3 font-medium transition-colors text-blue-600 border-b-2 border-blue-600">
                     <svg class="mr-2" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -66,7 +80,9 @@
                     </svg>
                     Upload Folder
                 </button>
-                <button type="button" onclick="event.preventDefault(); event.stopPropagation(); switchTab('groups'); return false;" id="groupsTab"
+                <button type="button"
+                    onclick="event.preventDefault(); event.stopPropagation(); switchTab('groups'); return false;"
+                    id="groupsTab"
                     class="flex items-center px-6 py-3 font-medium transition-colors text-gray-500 hover:text-gray-700">
                     <svg class="mr-2" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -75,7 +91,9 @@
                     </svg>
                     View Groups
                 </button>
-                <button type="button" onclick="event.preventDefault(); event.stopPropagation(); switchTab('search'); return false;" id="searchTab"
+                <button type="button"
+                    onclick="event.preventDefault(); event.stopPropagation(); switchTab('search'); return false;"
+                    id="searchTab"
                     class="flex items-center px-6 py-3 font-medium transition-colors text-gray-500 hover:text-gray-700">
                     <svg class="mr-2" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -274,6 +292,8 @@
             isLoading = true;
             document.getElementById('uploadBtn').disabled = true;
             document.getElementById('uploadProgress').classList.remove('hidden');
+            document.getElementById('progressSpinner').classList.remove('hidden');
+            document.getElementById('progressStatusText').textContent = 'Starting...';
 
             try {
                 const response = await fetch(`${API_BASE_URL}/upload-folder-stream`, {
@@ -305,11 +325,10 @@
                                 if (data.error) throw new Error(data.error);
 
                                 if (data.status === 'progress') {
-                                    document.getElementById('progressText').textContent = `Progress: ${data.current} / ${data.total}`;
-                                    document.getElementById('facesFound').textContent = `Faces found: ${data.faces_found}`;
-                                    document.getElementById('currentFile').textContent = `Current: ${data.current_file}`;
-                                    document.getElementById('progressBar').style.width = `${(data.current / data.total) * 100}%`;
+                                    document.getElementById('progressStatusText').textContent = 'Processing images...';
+                                    document.getElementById('progressSpinner').classList.remove('hidden');
                                 } else if (data.status === 'complete') {
+                                    document.getElementById('progressSpinner').classList.add('hidden');
                                     document.getElementById('uploadProgress').classList.add('hidden');
                                     showMessage('success', `Processing complete! Found ${data.faces_found} faces in ${data.processed} images (${data.groups} groups)`);
                                     document.getElementById('folderPath').value = '';
@@ -324,6 +343,7 @@
                 showMessage('error', `Upload error: ${err.message}`);
                 document.getElementById('uploadProgress').classList.add('hidden');
             } finally {
+                document.getElementById('progressSpinner').classList.add('hidden');
                 isLoading = false;
                 document.getElementById('uploadBtn').disabled = false;
             }
@@ -375,7 +395,16 @@
                             <h3 class="text-xl font-semibold">Found ${data.total_matches} Matching Groups</h3>
                             ${data.matches.map(match => `
                                 <div class="border border-gray-200 rounded-lg p-4">
-                                    <h4 class="font-semibold mb-2">Group ${match.group_id + 1} - Similarity: ${(match.similarity * 100).toFixed(1)}%</h4>
+                                    <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
+                                        <h4 class="font-semibold">${match.label || `Group ${match.group_id + 1}`} - Similarity: ${(match.similarity * 100).toFixed(1)}%</h4>
+                                        <button onclick="downloadGroup(${match.group_id}, ${JSON.stringify(match.photo_ids || [])})"
+                                            class="bg-blue-600 text-white px-3 py-2 rounded-lg hover:bg-blue-700 transition-colors text-sm flex items-center">
+                                            <svg class="mr-2" width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path>
+                                            </svg>
+                                            Download Group
+                                        </button>
+                                    </div>
                                     <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
                                         ${match.photos.map(photo => `
                                             <div class="relative group">
@@ -397,6 +426,34 @@
                 isLoading = false;
                 document.getElementById('searchBtn').disabled = false;
                 document.getElementById('searchFile').value = '';
+            }
+        }
+
+        async function downloadGroup(groupId, photoIds = []) {
+            try {
+                let url = `${API_BASE_URL}/groups/${groupId}/download`;
+                if (photoIds && photoIds.length) {
+                    const qs = encodeURIComponent(photoIds.join(','));
+                    url += `?photo_ids=${qs}`;
+                }
+                const response = await fetch(url);
+                if (!response.ok) {
+                    const errorData = await response.json().catch(() => ({}));
+                    throw new Error(errorData.detail || 'Download failed');
+                }
+
+                const blob = await response.blob();
+                const blobUrl = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = blobUrl;
+                a.download = `group_${groupId + 1}.zip`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.URL.revokeObjectURL(blobUrl);
+                showMessage('success', `Group ${groupId + 1} downloaded`);
+            } catch (err) {
+                showMessage('error', `Download error: ${err.message}`);
             }
         }
 

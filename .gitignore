@@ -3,3 +3,6 @@ test_faces/
 uploads/
 face_data.pkl
 *.log
+
+venv/
+Generated_Groups/

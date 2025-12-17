@@ -13,8 +13,10 @@ from pathlib import Path
 import pickle
 from sklearn.cluster import DBSCAN
 import os
+import shutil
 import time
 import json
+import zipfile
 
 # Configure logging
 logging.basicConfig(
@@ -38,13 +40,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Data storage
+# Data storage / thresholds
 DATA_FILE = Path("face_data.pkl")
+GROUPS_DIR = Path("Generated_Groups")
+# Balance between merges and splits; smaller = stricter
+MATCH_THRESHOLD = 0.5
 
 # In-memory storage
 face_database = {
     "photos": [],  # {id, filename, encoding, image_path}
-    "groups": []   # List of lists of photo ids
+    "groups": [],  # List of lists of photo ids
+    "others_index": None  # index of consolidated "Others" group, if present
 }
 
 def load_database():
@@ -53,6 +59,8 @@ def load_database():
         logger.info(f"Loading database from {DATA_FILE}")
         with open(DATA_FILE, 'rb') as f:
             face_database = pickle.load(f)
+        if "others_index" not in face_database:
+            face_database["others_index"] = None
         logger.info(f"Database loaded: {len(face_database['photos'])} photos, {len(face_database['groups'])} groups")
     else:
         logger.info("No existing database found, starting fresh")
@@ -62,6 +70,43 @@ def save_database():
     with open(DATA_FILE, 'wb') as f:
         pickle.dump(face_database, f)
     logger.info(f"Database saved: {len(face_database['photos'])} photos, {len(face_database['groups'])} groups")
+
+
+def persist_groups_to_disk(groups, photos, others_index=None):
+    """Persist grouped images into per-group folders for download."""
+    logger.info("Persisting grouped images to disk")
+    try:
+        if GROUPS_DIR.exists():
+            shutil.rmtree(GROUPS_DIR)
+        GROUPS_DIR.mkdir(parents=True, exist_ok=True)
+
+        for idx, group in enumerate(groups):
+            folder_name = "others" if others_index is not None and idx == others_index else f"group_{idx + 1}"
+            group_folder = GROUPS_DIR / folder_name
+            group_folder.mkdir(parents=True, exist_ok=True)
+
+            # Avoid copying the same file multiple times if it has multiple faces
+            added_paths = set()
+            for photo_id in group:
+                if photo_id >= len(photos):
+                    continue
+                photo = photos[photo_id]
+                src_path = Path(photo["image_path"])
+                if not src_path.exists():
+                    logger.warning(f"Source image missing for group copy: {src_path}")
+                    continue
+                resolved = src_path.resolve()
+                if resolved in added_paths:
+                    continue
+                added_paths.add(resolved)
+
+                dest_name = f"{photo['id']}_{src_path.name}"
+                dest_path = group_folder / dest_name
+                shutil.copy(src_path, dest_path)
+
+        logger.info(f"Groups persisted under {GROUPS_DIR}")
+    except Exception as e:
+        logger.error(f"Failed to persist groups to disk: {e}")
 
 logger.info("Starting Face Recognition API")
 load_database()
@@ -107,7 +152,7 @@ def process_image_from_path(image_path):
         logger.error(f"Error processing image {image_path}: {str(e)}")
         raise HTTPException(status_code=400, detail=f"Error processing image {image_path}: {str(e)}")
 
-def group_faces(encodings_list, tolerance=0.6):
+def group_faces(encodings_list, tolerance=MATCH_THRESHOLD):
     """Group face encodings using DBSCAN clustering"""
     if len(encodings_list) == 0:
         logger.debug("No encodings to group")
@@ -116,7 +161,7 @@ def group_faces(encodings_list, tolerance=0.6):
     logger.info(f"Clustering {len(encodings_list)} face encodings with tolerance={tolerance}")
     start_time = time.time()
 
-    # Use DBSCAN for clustering
+    # Use DBSCAN for clustering (eps ~= distance threshold)
     clustering = DBSCAN(eps=tolerance, min_samples=1, metric='euclidean').fit(encodings_list)
     labels = clustering.labels_
 
@@ -218,9 +263,26 @@ async def upload_folder_stream(folder_data: FolderPath):
             yield f"data: {json.dumps({'status': 'progress', 'current': total_images, 'total': total_images, 'current_file': 'Clustering faces...', 'faces_found': faces_found})}\n\n"
             
             encodings_array = np.array([photo["encoding"] for photo in face_database["photos"]])
-            groups = group_faces(encodings_array)
-            face_database["groups"] = groups
+            raw_groups = group_faces(encodings_array)
+
+            # Consolidate single-photo groups into "Others"
+            consolidated_groups = []
+            singles = []
+            for g in raw_groups:
+                if len(g) == 1:
+                    singles.extend(g)
+                else:
+                    consolidated_groups.append(g)
+
+            others_index = None
+            if singles:
+                others_index = len(consolidated_groups)
+                consolidated_groups.append(singles)
+
+            face_database["groups"] = consolidated_groups
+            face_database["others_index"] = others_index
             save_database()
+            persist_groups_to_disk(consolidated_groups, face_database["photos"], others_index)
             
         elapsed = time.time() - start_time
         
@@ -247,6 +309,7 @@ async def get_groups():
     start_time = time.time()
     groups_data = []
 
+    others_index = face_database.get("others_index")
     for group_idx, group in enumerate(face_database["groups"]):
         group_photos = []
         for photo_id in group:
@@ -269,8 +332,10 @@ async def get_groups():
                     continue
 
         if group_photos:
+            label = "Others" if others_index is not None and group_idx == others_index else f"Group {group_idx + 1}"
             groups_data.append({
                 "group_id": group_idx,
+                "label": label,
                 "count": len(group_photos),
                 "photos": group_photos
             })
@@ -282,6 +347,47 @@ async def get_groups():
     logger.info(f"Groups fetched: {len(groups_data)} groups in {elapsed:.2f}s")
 
     return {"groups": groups_data, "total_groups": len(groups_data)}
+
+
+@app.get("/groups/{group_id}/download")
+async def download_group(group_id: int, photo_ids: str | None = None):
+    """Download a specific group as a ZIP archive. If photo_ids provided, filter to those."""
+    if group_id < 0 or group_id >= len(face_database["groups"]):
+        raise HTTPException(status_code=404, detail="Group not found")
+
+    others_index = face_database.get("others_index")
+    folder_name = "others" if others_index is not None and group_id == others_index else f"group_{group_id + 1}"
+    group_folder = GROUPS_DIR / folder_name
+    if not group_folder.exists() or not any(group_folder.iterdir()):
+        raise HTTPException(status_code=404, detail="Group folder not found or empty")
+
+    filter_ids = None
+    if photo_ids:
+        try:
+            filter_ids = {int(pid) for pid in photo_ids.split(",") if pid.strip()}
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid photo_ids parameter")
+
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zipf:
+        for file_path in group_folder.iterdir():
+            if not file_path.is_file():
+                continue
+            if filter_ids:
+                # filenames are like "{photo_id}_originalname.jpg"
+                try:
+                    stem_id = int(file_path.name.split("_", 1)[0])
+                except Exception:
+                    stem_id = None
+                if stem_id is None or stem_id not in filter_ids:
+                    continue
+            zipf.write(file_path, arcname=file_path.name)
+
+    zip_buffer.seek(0)
+    headers = {
+        "Content-Disposition": f'attachment; filename="{folder_name}.zip"'
+    }
+    return StreamingResponse(zip_buffer, media_type="application/zip", headers=headers)
 
 @app.post("/search")
 async def search_face(file: UploadFile = File(...)):
@@ -300,22 +406,63 @@ async def search_face(file: UploadFile = File(...)):
 
     # Find matching groups
     matches = []
+    others_index = face_database.get("others_index")
     for group_idx, group in enumerate(face_database["groups"]):
-        group_encodings = [face_database["photos"][pid]["encoding"] for pid in group
-                          if pid < len(face_database["photos"])]
+        group_encodings = []
+        valid_photo_ids = []
+        for pid in group:
+            if pid < len(face_database["photos"]):
+                valid_photo_ids.append(pid)
+                group_encodings.append(face_database["photos"][pid]["encoding"])
 
         if not group_encodings:
             continue
 
         # Compare with all faces in group
         distances = face_recognition.face_distance(group_encodings, search_encoding)
-        min_distance = np.min(distances)
 
-        if min_distance < 0.6:  # Threshold for match
-            logger.debug(f"Match found in group {group_idx} with distance {min_distance:.3f}")
+        if others_index is not None and group_idx == others_index:
+            # For "Others", only return matched singletons, not the whole pool
+            matched_items = []
+            for pid, dist in zip(valid_photo_ids, distances):
+                if dist < MATCH_THRESHOLD:
+                    matched_items.append((pid, dist))
+
+            if not matched_items:
+                continue
+
+            min_distance = min(dist for _, dist in matched_items)
             group_photos = []
-            for photo_id in group:
-                if photo_id < len(face_database["photos"]):
+            photo_ids_for_match = []
+            for pid, dist in matched_items:
+                photo_ids_for_match.append(pid)
+                photo = face_database["photos"][pid]
+                try:
+                    with open(photo["image_path"], 'rb') as f:
+                        img_data = base64.b64encode(f.read()).decode()
+                    group_photos.append({
+                        "id": photo["id"],
+                        "filename": photo["filename"],
+                        "image": f"data:image/jpeg;base64,{img_data}"
+                    })
+                except Exception as e:
+                    logger.warning(f"Failed to read image {photo['image_path']}: {str(e)}")
+                    continue
+
+            matches.append({
+                "group_id": group_idx,
+                "label": "Others",
+                "similarity": float(1 - min_distance),
+                "distance": float(min_distance),
+                "photos": group_photos,
+                "photo_ids": photo_ids_for_match
+            })
+        else:
+            min_distance = np.min(distances)
+            if min_distance < MATCH_THRESHOLD:  # Threshold for match
+                logger.debug(f"Match found in group {group_idx} with distance {min_distance:.3f}")
+                group_photos = []
+                for photo_id in valid_photo_ids:
                     photo = face_database["photos"][photo_id]
                     try:
                         with open(photo["image_path"], 'rb') as f:
@@ -329,12 +476,14 @@ async def search_face(file: UploadFile = File(...)):
                         logger.warning(f"Failed to read image {photo['image_path']}: {str(e)}")
                         continue
 
-            matches.append({
-                "group_id": group_idx,
-                "similarity": float(1 - min_distance),
-                "distance": float(min_distance),
-                "photos": group_photos
-            })
+                matches.append({
+                    "group_id": group_idx,
+                    "label": f"Group {group_idx + 1}",
+                    "similarity": float(1 - min_distance),
+                    "distance": float(min_distance),
+                    "photos": group_photos,
+                    "photo_ids": valid_photo_ids
+                })
 
     # Sort by similarity
     matches.sort(key=lambda x: x["similarity"], reverse=True)
@@ -359,6 +508,8 @@ async def reset_database():
     old_count = len(face_database["photos"])
     face_database = {"photos": [], "groups": []}
     save_database()
+    if GROUPS_DIR.exists():
+        shutil.rmtree(GROUPS_DIR)
 
 
     logger.info(f"Database reset complete: {old_count} photos files deleted")
