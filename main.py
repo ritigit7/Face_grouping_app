@@ -44,7 +44,7 @@ app.add_middleware(
 DATA_FILE = Path("face_data.pkl")
 GROUPS_DIR = Path("Generated_Groups")
 # Balance between merges and splits; smaller = stricter
-MATCH_THRESHOLD = 0.5
+MATCH_THRESHOLD = 0.55
 
 # In-memory storage
 face_database = {
