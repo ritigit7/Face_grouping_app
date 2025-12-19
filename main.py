@@ -152,30 +152,54 @@ def process_image_from_path(image_path):
         logger.error(f"Error processing image {image_path}: {str(e)}")
         raise HTTPException(status_code=400, detail=f"Error processing image {image_path}: {str(e)}")
 
-def group_faces(encodings_list, tolerance=MATCH_THRESHOLD):
-    """Group face encodings using DBSCAN clustering"""
-    if len(encodings_list) == 0:
-        logger.debug("No encodings to group")
-        return []
+class FaceGrouper:
+    def __init__(self, tolerance=MATCH_THRESHOLD):
+        self.tolerance = tolerance
+        # groups: list of dicts: {'center': np.array, 'count': int, 'photo_ids': []}
+        self.groups = []
+        
+    def get_groups_list(self):
+        """Return list of lists of photo_ids, compliant with existing format"""
+        return [g['photo_ids'] for g in self.groups]
 
-    logger.info(f"Clustering {len(encodings_list)} face encodings with tolerance={tolerance}")
-    start_time = time.time()
+    def add_face(self, photo_id, encoding):
+        """
+        Compare new face encoding with existing group centroids.
+        If match found within tolerance, add to group and update centroid.
+        Else, create new group.
+        """
+        best_match_idx = -1
+        min_dist = float('inf')
 
-    # Use DBSCAN for clustering (eps ~= distance threshold)
-    clustering = DBSCAN(eps=tolerance, min_samples=1, metric='euclidean').fit(encodings_list)
-    labels = clustering.labels_
+        # Find best matching group
+        for idx, group in enumerate(self.groups):
+            dist = face_recognition.face_distance([group['center']], encoding)[0]
+            if dist < min_dist:
+                min_dist = dist
+                best_match_idx = idx
 
-    # Organize into groups
-    groups = {}
-    for idx, label in enumerate(labels):
-        if label not in groups:
-            groups[label] = []
-        groups[label].append(idx)
-
-    elapsed = time.time() - start_time
-    logger.info(f"Clustering complete: {len(groups)} groups created in {elapsed:.2f}s")
-
-    return list(groups.values())
+        if best_match_idx != -1 and min_dist < self.tolerance:
+            # Add to existing group
+            group = self.groups[best_match_idx]
+            old_center = group['center']
+            count = group['count']
+            
+            # Update running average (Centroid)
+            # New avg = (OldAvg * N + NewVal) / (N + 1)
+            new_center = (old_center * count + encoding) / (count + 1)
+            
+            group['center'] = new_center
+            group['count'] += 1
+            group['photo_ids'].append(photo_id)
+            return best_match_idx, min_dist
+        else:
+            # Create new group
+            self.groups.append({
+                'center': encoding,
+                'count': 1,
+                'photo_ids': [photo_id]
+            })
+            return len(self.groups) - 1, 0.0
 
 @app.get("/")
 async def root():
@@ -184,7 +208,7 @@ async def root():
 
 @app.post("/upload-folder-stream")
 async def upload_folder_stream(folder_data: FolderPath):
-    """Process all images in a folder path with streaming updates"""
+    """Process all images in a folder path with streaming updates using Incremental Clustering"""
     logger.info(f"Folder upload stream request: {folder_data.path}")
     
     # Pre-validation
@@ -202,6 +226,9 @@ async def upload_folder_stream(folder_data: FolderPath):
         processed_count = 0
         faces_found = 0
         skipped_files = [] 
+        
+        # Initialize Incremental Grouper
+        grouper = FaceGrouper(tolerance=MATCH_THRESHOLD)
         
         # Supported image extensions
         image_extensions = {'.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp'}
@@ -230,19 +257,18 @@ async def upload_folder_stream(folder_data: FolderPath):
                 yield f"data: {json.dumps(progress_data)}\n\n"
                 
                 # Process image
-                # Note: process_image_from_path is synchronous/CPU bound. 
-                # In a real async app we might want to run this in a threadpool, 
-                # but here we keep it simple as per existing code structure.
                 encodings, locations, img_array = process_image_from_path(image_file)
                 
                 if len(encodings) == 0:
                     skipped_files.append(image_file.name)
                     continue
 
-                # Store faces
+                # Store faces and Group IMMEDIATELY
                 for encoding, location in zip(encodings, locations):
+                    # Create photo record
+                    photo_id = len(face_database["photos"])
                     face_data = {
-                        "id": len(face_database["photos"]),
+                        "id": photo_id,
                         "filename": image_file.name,
                         "encoding": encoding.tolist(),
                         "image_path": str(image_file.absolute()),
@@ -250,6 +276,9 @@ async def upload_folder_stream(folder_data: FolderPath):
                     }
                     face_database["photos"].append(face_data)
                     faces_found += 1
+                    
+                    # GROUPING STEP (Incremental)
+                    grouper.add_face(photo_id, encoding)
                 
                 processed_count += 1
                 
@@ -258,31 +287,29 @@ async def upload_folder_stream(folder_data: FolderPath):
                 skipped_files.append(image_file.name)
                 continue
 
-        # Regroup all faces
-        if faces_found > 0:
-            yield f"data: {json.dumps({'status': 'progress', 'current': total_images, 'total': total_images, 'current_file': 'Clustering faces...', 'faces_found': faces_found})}\n\n"
-            
-            encodings_array = np.array([photo["encoding"] for photo in face_database["photos"]])
-            raw_groups = group_faces(encodings_array)
+        # Finalizing Groups
+        yield f"data: {json.dumps({'status': 'progress', 'current': total_images, 'total': total_images, 'current_file': 'Finalizing groups...', 'faces_found': faces_found})}\n\n"
+        
+        raw_groups_list = grouper.get_groups_list()
 
-            # Consolidate single-photo groups into "Others"
-            consolidated_groups = []
-            singles = []
-            for g in raw_groups:
-                if len(g) == 1:
-                    singles.extend(g)
-                else:
-                    consolidated_groups.append(g)
+        # Consolidate single-photo groups into "Others"
+        consolidated_groups = []
+        singles = []
+        for g in raw_groups_list:
+            if len(g) == 1:
+                singles.extend(g)
+            else:
+                consolidated_groups.append(g)
 
-            others_index = None
-            if singles:
-                others_index = len(consolidated_groups)
-                consolidated_groups.append(singles)
+        others_index = None
+        if singles:
+            others_index = len(consolidated_groups)
+            consolidated_groups.append(singles)
 
-            face_database["groups"] = consolidated_groups
-            face_database["others_index"] = others_index
-            save_database()
-            persist_groups_to_disk(consolidated_groups, face_database["photos"], others_index)
+        face_database["groups"] = consolidated_groups
+        face_database["others_index"] = others_index
+        save_database()
+        persist_groups_to_disk(consolidated_groups, face_database["photos"], others_index)
             
         elapsed = time.time() - start_time
         
